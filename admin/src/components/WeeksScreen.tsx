@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Day, DayStatus } from '../types';
 import { weekService } from '../services/weekService';
 import { getMondayOfWeek, getSundayOfWeek, formatDateISO, generateWeekDays, formatDateRO } from '../utils/dateUtils';
@@ -18,6 +18,7 @@ const stripHtml = (html: string): string => {
 export default function WeeksScreen() {
   const [selectedMonday, setSelectedMonday] = useState<Date>(() => getMondayOfWeek(new Date()));
   const [days, setDays] = useState<Day[]>([]);
+  const [originalDays, setOriginalDays] = useState<Day[]>([]); // Track original state for change detection
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [selectedDayIndex, setSelectedDayIndex] = useState<number>(0);
   const [isSaving, setIsSaving] = useState(false);
@@ -29,6 +30,12 @@ export default function WeeksScreen() {
   const [verseSearchTimeout, setVerseSearchTimeout] = useState<NodeJS.Timeout | null>(null);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const isMobile = useIsMobile();
+  
+  // Auto-save state
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [autoSaveError, setAutoSaveError] = useState<string>('');
+  const autoSaveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const hasPendingChangesRef = useRef(false);
 
   // Inițializează zilele pentru săptămâna selectată
   useEffect(() => {
@@ -46,6 +53,7 @@ export default function WeeksScreen() {
         // Sortează zilele după order
         const sortedDays = [...existingWeek.days].sort((a, b) => a.order - b.order);
         setDays(sortedDays);
+        setOriginalDays(JSON.parse(JSON.stringify(sortedDays))); // Deep copy for comparison
         setCurrentStatus(existingWeek.status);
       } else {
         // Generează zile noi goale
@@ -61,6 +69,7 @@ export default function WeeksScreen() {
           order: index + 1
         }));
         setDays(newDays);
+        setOriginalDays(JSON.parse(JSON.stringify(newDays))); // Deep copy
         setCurrentStatus('DRAFT');
       }
     } catch (error) {
@@ -78,8 +87,102 @@ export default function WeeksScreen() {
         order: index + 1
       }));
       setDays(newDays);
+      setOriginalDays(JSON.parse(JSON.stringify(newDays))); // Deep copy
       setCurrentStatus('DRAFT');
     }
+  };
+
+  // Auto-save function
+  const performAutoSave = async () => {
+    // Only auto-save if status is DRAFT
+    if (currentStatus !== 'DRAFT') {
+      return;
+    }
+
+    // Check if there are actual changes
+    const hasChanges = JSON.stringify(days) !== JSON.stringify(originalDays);
+    if (!hasChanges) {
+      return;
+    }
+
+    setAutoSaveStatus('saving');
+    setAutoSaveError('');
+
+    try {
+      const weekStart = formatDateISO(selectedMonday);
+      const sunday = getSundayOfWeek(new Date(selectedMonday));
+      const weekEnd = formatDateISO(sunday);
+
+      await weekService.saveWeek({
+        weekStart,
+        weekEnd,
+        status: currentStatus, // Keep current status (DRAFT)
+        days
+      });
+
+      setOriginalDays(JSON.parse(JSON.stringify(days))); // Update baseline after successful save
+      setAutoSaveStatus('saved');
+      hasPendingChangesRef.current = false;
+      
+      // Clear "saved" status after 3 seconds
+      setTimeout(() => {
+        setAutoSaveStatus('idle');
+      }, 3000);
+    } catch (error: any) {
+      console.error('Eroare la auto-save:', error);
+      setAutoSaveStatus('error');
+      setAutoSaveError(error?.message || 'Eroare necunoscută');
+      
+      // Clear error after 5 seconds
+      setTimeout(() => {
+        setAutoSaveStatus('idle');
+        setAutoSaveError('');
+      }, 5000);
+    }
+  };
+
+  // Debounced auto-save effect
+  useEffect(() => {
+    // Don't auto-save if status is PUBLISHED
+    if (currentStatus !== 'DRAFT') {
+      return;
+    }
+
+    // Clear existing timeout
+    if (autoSaveTimeoutRef.current) {
+      clearTimeout(autoSaveTimeoutRef.current);
+    }
+
+    // Check if there are changes
+    const hasChanges = JSON.stringify(days) !== JSON.stringify(originalDays);
+    if (hasChanges && days.length > 0) {
+      hasPendingChangesRef.current = true;
+      
+      // Set timeout for 1.5 seconds
+      autoSaveTimeoutRef.current = setTimeout(() => {
+        performAutoSave();
+      }, 1500);
+    }
+
+    // Cleanup
+    return () => {
+      if (autoSaveTimeoutRef.current) {
+        clearTimeout(autoSaveTimeoutRef.current);
+      }
+    };
+  }, [days, currentStatus, originalDays]);
+
+  // Save pending changes before switching days
+  const handleDayIndexChange = async (newIndex: number) => {
+    // If there are pending changes, save them first
+    if (hasPendingChangesRef.current && currentStatus === 'DRAFT') {
+      if (autoSaveTimeoutRef.current) {
+        clearTimeout(autoSaveTimeoutRef.current);
+      }
+      await performAutoSave();
+    }
+    
+    setSelectedDayIndex(newIndex);
   };
 
   const handleDayChange = (index: number, field: keyof Day, value: string) => {
@@ -186,6 +289,8 @@ export default function WeeksScreen() {
       });
 
       setCurrentStatus(status);
+      setOriginalDays(JSON.parse(JSON.stringify(days))); // Update baseline after manual save
+      hasPendingChangesRef.current = false;
       setSaveMessage(status === 'DRAFT' ? 'Salvat ca ciornă!' : 'Publicat cu succes!');
       setTimeout(() => setSaveMessage(''), 3000);
     } catch (error) {
@@ -311,7 +416,7 @@ export default function WeeksScreen() {
             <button
               key={index}
               onClick={() => {
-                setSelectedDayIndex(index);
+                handleDayIndexChange(index);
                 setIsMobileDrawerOpen(true);
               }}
               className="w-full max-w-full bg-[#3d2e28] rounded-lg p-4 text-left active:bg-[#7A5363] transition min-h-[80px]"
@@ -366,8 +471,39 @@ export default function WeeksScreen() {
           {/* Linia 2: Status + Selector dată + Mesaj */}
           <div className="flex items-center gap-4">
             <p className="text-sm text-[#F4EFEA]/60">
-              {completedDays} zile completate din 7 · stare: {currentStatus === 'PUBLISHED' ? 'ciornă' : 'ciornă'}
+              {completedDays} zile completate din 7 · stare: {currentStatus === 'PUBLISHED' ? 'publicată' : 'ciornă'}
             </p>
+            
+            {/* Auto-save status indicator - only show for DRAFT */}
+            {currentStatus === 'DRAFT' && autoSaveStatus !== 'idle' && (
+              <div className="flex items-center gap-2 text-sm">
+                {autoSaveStatus === 'saving' && (
+                  <>
+                    <svg className="animate-spin h-3 w-3 text-[#7A5363]" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"/>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"/>
+                    </svg>
+                    <span className="text-[#F4EFEA]/60">Se salvează...</span>
+                  </>
+                )}
+                {autoSaveStatus === 'saved' && (
+                  <>
+                    <svg className="h-3 w-3 text-green-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                    </svg>
+                    <span className="text-green-500">Salvat</span>
+                  </>
+                )}
+                {autoSaveStatus === 'error' && (
+                  <>
+                    <svg className="h-3 w-3 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    <span className="text-red-500">Eroare la salvare{autoSaveError ? `: ${autoSaveError}` : ''}</span>
+                  </>
+                )}
+              </div>
+            )}
             
             {/* Selector dată */}
             <input
@@ -377,7 +513,7 @@ export default function WeeksScreen() {
               className="px-3 py-1 bg-[#3d2e28] text-[#F4EFEA] rounded border border-[#F4EFEA]/20 focus:outline-none focus:ring-2 focus:ring-[#7A5363] text-sm"
             />
             
-            {/* Mesaj de salvare */}
+            {/* Mesaj de salvare manuală */}
             {saveMessage && (
               <div className="bg-[#7A5363] text-[#F4EFEA] px-4 py-1.5 rounded text-sm">
                 {saveMessage}
@@ -410,7 +546,7 @@ export default function WeeksScreen() {
                 onDragStart={() => handleDragStart(index)}
                 onDragOver={(e) => handleDragOver(e, index)}
                 onDragEnd={handleDragEnd}
-                onClick={() => setSelectedDayIndex(index)}
+                onClick={() => handleDayIndexChange(index)}
                 className={`grid grid-cols-[140px_180px_1fr] items-center gap-4 px-5 py-4 cursor-pointer transition border-b border-[#F4EFEA]/5 ${
                   draggedIndex === index ? 'opacity-50' : ''
                 } ${
