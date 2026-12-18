@@ -12,12 +12,21 @@ interface DevotionalEditorProps {
   value: string;
   onChange: (value: string) => void;
   onClose: () => void;
+  weekStatus?: 'DRAFT' | 'PUBLISHED'; // Week status to control auto-save
 }
 
-export default function DevotionalEditor({ value, onChange, onClose }: DevotionalEditorProps) {
+export default function DevotionalEditor({ value, onChange, onClose, weekStatus = 'DRAFT' }: DevotionalEditorProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const [currentContent, setCurrentContent] = useState(value);
+  const [originalContent] = useState(value); // Track original to detect changes
+  
+  // Auto-save state
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [autoSaveError, setAutoSaveError] = useState<string>('');
+  const autoSaveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const hasPendingChangesRef = useRef(false);
+  const hasUnsavedChanges = currentContent !== originalContent;
 
   const editor = useEditor({
     extensions: [
@@ -43,10 +52,140 @@ export default function DevotionalEditor({ value, onChange, onClose }: Devotiona
       },
     },
     onUpdate: ({ editor }) => {
-      // Salvează conținutul local, NU apelează onChange automat
-      setCurrentContent(editor.getHTML());
+      // Update local content and mark as having pending changes
+      const newContent = editor.getHTML();
+      setCurrentContent(newContent);
+      if (newContent !== originalContent) {
+        hasPendingChangesRef.current = true;
+      }
     },
   });
+
+  // Auto-save function
+  const performAutoSave = async () => {
+    // Only auto-save if status is DRAFT
+    if (weekStatus !== 'DRAFT') {
+      return;
+    }
+
+    // Check if there are actual changes
+    if (currentContent === originalContent) {
+      return;
+    }
+
+    setAutoSaveStatus('saving');
+    setAutoSaveError('');
+
+    try {
+      // Call onChange to save to parent component (which will trigger auto-save in WeeksScreen)
+      onChange(currentContent);
+      
+      setAutoSaveStatus('saved');
+      hasPendingChangesRef.current = false;
+      
+      // Clear "saved" status after 3 seconds
+      setTimeout(() => {
+        setAutoSaveStatus('idle');
+      }, 3000);
+    } catch (error: any) {
+      console.error('Eroare la auto-save editor:', error);
+      setAutoSaveStatus('error');
+      setAutoSaveError(error?.message || 'Eroare necunoscută');
+      
+      // Clear error after 5 seconds
+      setTimeout(() => {
+        setAutoSaveStatus('idle');
+        setAutoSaveError('');
+      }, 5000);
+    }
+  };
+
+  // Debounced auto-save effect (1.5 seconds)
+  useEffect(() => {
+    // Don't auto-save if status is PUBLISHED
+    if (weekStatus !== 'DRAFT') {
+      return;
+    }
+
+    // Clear existing timeout
+    if (autoSaveTimeoutRef.current) {
+      clearTimeout(autoSaveTimeoutRef.current);
+    }
+
+    // Check if there are changes
+    if (hasPendingChangesRef.current && currentContent !== originalContent) {
+      // Set timeout for 1.5 seconds
+      autoSaveTimeoutRef.current = setTimeout(() => {
+        performAutoSave();
+      }, 1500);
+    }
+
+    // Cleanup
+    return () => {
+      if (autoSaveTimeoutRef.current) {
+        clearTimeout(autoSaveTimeoutRef.current);
+      }
+    };
+  }, [currentContent, weekStatus, originalContent]);
+
+  // Save on visibility change (tab switch, minimize)
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden && hasPendingChangesRef.current && weekStatus === 'DRAFT') {
+        // Clear timeout and save immediately
+        if (autoSaveTimeoutRef.current) {
+          clearTimeout(autoSaveTimeoutRef.current);
+        }
+        performAutoSave();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [currentContent, weekStatus]);
+
+  // Save on beforeunload (browser close/refresh)
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (weekStatus === 'PUBLISHED' && hasUnsavedChanges) {
+        // Warn user if PUBLISHED and has changes
+        e.preventDefault();
+        e.returnValue = 'Ai modificări nesalvate. Sigur vrei să ieși?';
+        return e.returnValue;
+      } else if (weekStatus === 'DRAFT' && hasPendingChangesRef.current) {
+        // Auto-save if DRAFT (using Navigator.sendBeacon for reliability)
+        if (currentContent !== originalContent) {
+          onChange(currentContent);
+        }
+      }
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [currentContent, originalContent, weekStatus, hasUnsavedChanges]);
+
+  // Save pending changes on unmount (when editor closes)
+  useEffect(() => {
+    return () => {
+      // If there are pending changes when editor closes, save them
+      if (hasPendingChangesRef.current && currentContent !== originalContent) {
+        if (autoSaveTimeoutRef.current) {
+          clearTimeout(autoSaveTimeoutRef.current);
+        }
+        // Call onChange synchronously on cleanup
+        if (weekStatus === 'DRAFT') {
+          onChange(currentContent);
+        }
+      }
+      editor?.destroy();
+    };
+  }, [currentContent, originalContent, weekStatus]);
 
   // Click pe container deschide tastatura pe mobil
   const handleContainerClick = () => {
@@ -54,12 +193,6 @@ export default function DevotionalEditor({ value, onChange, onClose }: Devotiona
       editor.chain().focus().run();
     }
   };
-
-  useEffect(() => {
-    return () => {
-      editor?.destroy();
-    };
-  }, [editor]);
 
   const handleImportDocx = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -84,8 +217,27 @@ export default function DevotionalEditor({ value, onChange, onClose }: Devotiona
   };
 
   const handleSave = () => {
-    // Salvează conținutul când se apasă butonul
-    onChange(currentContent);
+    // Save and close (manual save button)
+    if (currentContent !== originalContent) {
+      onChange(currentContent);
+    }
+    onClose();
+  };
+
+  const handleClose = async () => {
+    // Save pending changes before closing if DRAFT
+    if (weekStatus === 'DRAFT' && currentContent !== originalContent) {
+      if (autoSaveTimeoutRef.current) {
+        clearTimeout(autoSaveTimeoutRef.current);
+      }
+      await performAutoSave();
+    } else if (weekStatus === 'PUBLISHED' && hasUnsavedChanges) {
+      // Warn if PUBLISHED and has unsaved changes
+      const confirmed = confirm('Săptămâna este PUBLICATĂ. Ai modificări nesalvate care nu vor fi salvate automat. Sigur vrei să închizi?');
+      if (!confirmed) {
+        return;
+      }
+    }
     onClose();
   };
 
@@ -100,7 +252,7 @@ export default function DevotionalEditor({ value, onChange, onClose }: Devotiona
   return (
     <div 
       className="fixed inset-0 bg-[#1E1815]/80 backdrop-blur-sm z-50 flex items-center justify-center p-6"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div 
         className="bg-[#F4EFEA] rounded-lg shadow-2xl w-[92vw] max-w-5xl h-[88vh] flex flex-col"
@@ -108,14 +260,57 @@ export default function DevotionalEditor({ value, onChange, onClose }: Devotiona
       >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#1E1815]/10 flex-shrink-0">
-          <div>
-            <h3 className="text-xl text-[#1E1815] font-medium">Editare devoțional</h3>
-            <p className="text-xs text-[#1E1815]/60 mt-1">
-              {wordCount} cuvinte · ~{readingTime} min de citit
-            </p>
+          <div className="flex items-center gap-4">
+            <div>
+              <h3 className="text-xl text-[#1E1815] font-medium">Editare devoțional</h3>
+              <p className="text-xs text-[#1E1815]/60 mt-1">
+                {wordCount} cuvinte · ~{readingTime} min de citit
+              </p>
+            </div>
+            
+            {/* Auto-save status indicator - only show for DRAFT */}
+            {weekStatus === 'DRAFT' && autoSaveStatus !== 'idle' && (
+              <div className="flex items-center gap-2 text-sm">
+                {autoSaveStatus === 'saving' && (
+                  <>
+                    <svg className="animate-spin h-3 w-3 text-[#7A5363]" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"/>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"/>
+                    </svg>
+                    <span className="text-[#1E1815]/60">Se salvează...</span>
+                  </>
+                )}
+                {autoSaveStatus === 'saved' && (
+                  <>
+                    <svg className="h-3 w-3 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                    </svg>
+                    <span className="text-green-600">Salvat</span>
+                  </>
+                )}
+                {autoSaveStatus === 'error' && (
+                  <>
+                    <svg className="h-3 w-3 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    <span className="text-red-600">Eroare: {autoSaveError || 'necunoscută'}</span>
+                  </>
+                )}
+              </div>
+            )}
+            
+            {/* Warning for PUBLISHED status */}
+            {weekStatus === 'PUBLISHED' && (
+              <div className="flex items-center gap-2 px-3 py-1.5 bg-orange-100 border border-orange-300 rounded text-xs">
+                <svg className="h-4 w-4 text-orange-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+                <span className="text-orange-800 font-medium">Săptămâna PUBLICATĂ - salvare manuală</span>
+              </div>
+            )}
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="text-[#1E1815]/60 hover:text-[#1E1815] transition"
             title="Închide"
           >
@@ -407,17 +602,24 @@ export default function DevotionalEditor({ value, onChange, onClose }: Devotiona
         {/* Footer */}
         <div className="flex items-center justify-between px-6 py-4 border-t border-[#1E1815]/10 flex-shrink-0">
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="px-6 py-2.5 bg-transparent border border-[#1E1815] text-[#1E1815] rounded hover:bg-[#1E1815]/10 transition uppercase tracking-wider text-xs font-medium"
           >
-            Anulează
+            Închide
           </button>
-          <button
-            onClick={handleSave}
-            className="px-6 py-2.5 bg-[#1E1815] text-[#F4EFEA] rounded hover:bg-[#2A1F1C] transition uppercase tracking-wider text-xs font-medium"
-          >
-            Salvează și închide
-          </button>
+          {weekStatus === 'PUBLISHED' && (
+            <button
+              onClick={handleSave}
+              className="px-6 py-2.5 bg-[#1E1815] text-[#F4EFEA] rounded hover:bg-[#2A1F1C] transition uppercase tracking-wider text-xs font-medium"
+            >
+              Salvează și închide
+            </button>
+          )}
+          {weekStatus === 'DRAFT' && hasUnsavedChanges && (
+            <span className="text-xs text-[#1E1815]/60 italic">
+              Modificările se salvează automat
+            </span>
+          )}
         </div>
       </div>
     </div>

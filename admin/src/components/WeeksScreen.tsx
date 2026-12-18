@@ -359,6 +359,7 @@ export default function WeeksScreen() {
           value={days[selectedDayIndex]?.content || ''}
           onChange={(value) => handleDayChange(selectedDayIndex, 'content', value)}
           onClose={() => setIsEditorOpen(false)}
+          weekStatus={currentStatus}
         />
       )}
 
