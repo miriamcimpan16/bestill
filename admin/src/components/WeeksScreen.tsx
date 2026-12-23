@@ -572,10 +572,10 @@ export default function WeeksScreen() {
         </div>
       </div>
 
-      {/* Coloana dreaptă - Panel editare REDIMENSIONABIL */}
-      <div className="w-full lg:w-[460px] lg:shrink-0 lg:h-screen lg:overflow-hidden">
-      <ResizablePanel minWidth={380} maxWidth={700} defaultWidth={460}>
-        <div className="space-y-5">
+      {/* Coloana dreaptă - Panel editare REDIMENSIONABIL (mai lat) */}
+      <div className="w-full lg:w-[560px] lg:shrink-0 lg:h-screen lg:overflow-hidden">
+      <ResizablePanel minWidth={420} maxWidth={800} defaultWidth={560}>
+        <div className="space-y-5 pb-16">
           <div>
             <h3 className="text-2xl text-[#1E1815] mb-1">
               {dayNames[selectedDayIndex]} · Ziua {selectedDayIndex + 1}
@@ -668,8 +668,8 @@ export default function WeeksScreen() {
               value={stripHtml(days[selectedDayIndex]?.content || '')}
               onChange={(e) => handleDayChange(selectedDayIndex, 'content', e.target.value)}
               placeholder="Un păstor își cunoaște oile pe nume și știe de ce are nevoie fiecare."
-              rows={6}
-              className="w-full box-border min-h-[160px] px-4 py-2.5 border border-[#1E1815]/20 rounded bg-white text-[#1E1815] placeholder:text-[#1E1815]/40 focus:outline-none focus:ring-2 focus:ring-[#7A5363] focus:border-transparent resize-y leading-relaxed"
+              rows={8}
+              className="w-full box-border min-h-[220px] px-4 py-2.5 border border-[#1E1815]/20 rounded bg-white text-[#1E1815] placeholder:text-[#1E1815]/40 focus:outline-none focus:ring-2 focus:ring-[#7A5363] focus:border-transparent resize-y leading-relaxed"
               readOnly
               title="Click pe 'Extinde' pentru a edita conținutul"
             />
@@ -681,15 +681,34 @@ export default function WeeksScreen() {
           </div>
 
           <div>
-            <label className="block text-xs uppercase tracking-wider text-[#1E1815]/60 mb-2 font-medium">
-              Întrebare de reflecție
-            </label>
+            <div className="flex items-center justify-between mb-2">
+              <label className="block text-xs uppercase tracking-wider text-[#1E1815]/60 font-medium">
+                Întrebare de reflecție
+              </label>
+              <button
+                onClick={() => {
+                  const textarea = document.querySelector('textarea[placeholder*="Unde ai simțit"]') as HTMLTextAreaElement;
+                  if (textarea) {
+                    textarea.style.height = 'auto';
+                    textarea.style.height = textarea.scrollHeight + 40 + 'px';
+                    textarea.focus();
+                  }
+                }}
+                className="text-[#7A5363] hover:text-[#1E1815] transition flex items-center gap-1.5 text-xs"
+                title="Extinde câmpul"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+                <span>Extinde</span>
+              </button>
+            </div>
             <textarea
               value={days[selectedDayIndex]?.reflectionQuestion || ''}
               onChange={(e) => handleDayChange(selectedDayIndex, 'reflectionQuestion', e.target.value)}
               placeholder="Unde ai simțit grija lui Dumnezeu săptămâna aceasta?"
-              rows={2}
-              className="w-full box-border px-4 py-2.5 border border-[#1E1815]/20 rounded bg-white text-[#1E1815] placeholder:text-[#1E1815]/40 focus:outline-none focus:ring-2 focus:ring-[#7A5363] focus:border-transparent resize-none"
+              rows={3}
+              className="w-full box-border px-4 py-2.5 border border-[#1E1815]/20 rounded bg-white text-[#1E1815] placeholder:text-[#1E1815]/40 focus:outline-none focus:ring-2 focus:ring-[#7A5363] focus:border-transparent resize-y leading-relaxed"
             />
           </div>
         </div>
